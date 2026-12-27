@@ -11,11 +11,12 @@ Currently Cula is still in its infancy, but these goals are (for now) planned in
 ### T1:
 - [ ] Launching Cubyz (so that Cula is even a launcher...)
 - [ ] Profiles
+- [ ] Download Cubyz versions (source code)
 - [ ] Build Cubyz locally
 - [ ] Edit launchconfig.zon 
 
 ### T2:
-- [ ] Download new Cubyz releases
+- [ ] Download new Cubyz releases (GitHub releases directly instead of building source)
 - [ ] Simple Addon management (-> one asset folder per profile)
 - [ ] Release Notes renderer for Cubyz releases
 - [ ] Addon explorer (either via known registries or host our own)
