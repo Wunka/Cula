@@ -34,8 +34,31 @@ pub const std_options: std.Options = .{
 var orig_content_scale: f32 = 1.0;
 var warn_on_quit_closing: bool = false;
 
+const AppState = struct {
+	gitInstalled: bool = false,
+};
+
+var appState: AppState = .{};
+
 pub fn appInit(win: *dvui.Window) !void {
 	orig_content_scale = win.content_scale;
+
+	git_check: {
+		const io = (dvui.App.main_init orelse break :git_check).io;
+		var child = std.process.spawn(io, .{
+			.argv = &.{"git", "--version"},
+			.cwd = .inherit,
+			.stdin = .ignore,
+			.stdout = .ignore,
+			.stderr = .ignore,
+		}) catch {
+			break :git_check;
+		};
+		defer child.kill(io);
+		const term = child.wait(io) catch break :git_check;
+		appState.gitInstalled = term.success();
+	}
+	std.log.debug("gitInstalled: {}", .{appState.gitInstalled});
 }
 
 pub fn appDeinit(win: *dvui.Window) void {
@@ -79,6 +102,7 @@ var pathInputBuff: [1024]u8 = @splat(0);
 
 pub fn content() ?dvui.App.Result {
 	const gpa = (dvui.App.main_init orelse return .close).gpa;
+	const io = dvui.App.main_init.?.io;
 
 	var tl = dvui.textLayout(@src(), .{}, .{.expand = .horizontal, .font = .theme(.title)});
 	const lorem = "Cula: A Cubyz Launcher.\n";
@@ -94,7 +118,7 @@ pub fn content() ?dvui.App.Result {
 		const argv = std.mem.join(gpa, "/", &joining) catch return .close;
 		defer gpa.free(argv);
 
-		var child = std.process.spawn(dvui.App.main_init.?.io, .{
+		var child = std.process.spawn(io, .{
 			.argv = &.{argv},
 			.cwd = .{.path = cwd},
 			.stdin = .ignore,
@@ -104,7 +128,8 @@ pub fn content() ?dvui.App.Result {
 			std.log.err("Could not start Cubyz: {s}", .{@errorName(err)});
 			return .close;
 		};
-		const term = child.wait(dvui.App.main_init.?.io) catch |err| {
+		std.log.debug("Cubyz started", .{});
+		const term = child.wait(io) catch |err| {
 			std.log.err("Could not wait on Cubyz: {s}", .{@errorName(err)});
 			return .close;
 		};
