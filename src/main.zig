@@ -75,12 +75,41 @@ pub fn appFrame() !dvui.App.Result {
 	return .ok;
 }
 
+var pathInputBuff: [1024]u8 = @splat(0);
+
 pub fn content() ?dvui.App.Result {
+	const gpa = (dvui.App.main_init orelse return .close).gpa;
+
 	var tl = dvui.textLayout(@src(), .{}, .{.expand = .horizontal, .font = .theme(.title)});
 	const lorem = "Cula: A Cubyz Launcher.\n";
 	tl.addText(lorem, .{});
 	tl.deinit();
 
+	var exePath = dvui.textEntry(@src(), .{.placeholder = "Path to Cubyz executable", .text = .{.buffer = &pathInputBuff}}, .{});
+	const cwd = exePath.textGet();
+	exePath.deinit();
+
+	if (dvui.button(@src(), "Play", .{}, .{})) {
+		const joining = [_][]const u8{cwd, "zig-out/bin/Cubyz"};
+		const argv = std.mem.join(gpa, "/", &joining) catch return .close;
+		defer gpa.free(argv);
+
+		var child = std.process.spawn(dvui.App.main_init.?.io, .{
+			.argv = &.{argv},
+			.cwd = .{.path = cwd},
+			.stdin = .ignore,
+			.stdout = .inherit,
+			.stderr = .inherit,
+		}) catch |err| {
+			std.log.err("Could not start Cubyz: {s}", .{@errorName(err)});
+			return .close;
+		};
+		const term = child.wait(dvui.App.main_init.?.io) catch |err| {
+			std.log.err("Could not wait on Cubyz: {s}", .{@errorName(err)});
+			return .close;
+		};
+		std.log.debug("Cubyz exit: {f}\n", .{term});
+	}
 	return null;
 }
 
