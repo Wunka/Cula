@@ -11,7 +11,7 @@ pub const dvui_app: dvui.App = .{
 			.min_size = .{.w = 250.0, .h = 350.0},
 			.title = "Cula: A Cubyz Launcher",
 			.app = "Cula",
-			.org = "Cula",
+			.org = "Libreframe",
 			.window_init_options = .{
 				.keybinds_zoom = true, // Helps accessibility
 				.theme = dvui.Theme.builtin.dracula,
