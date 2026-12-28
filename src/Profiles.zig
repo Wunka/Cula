@@ -36,6 +36,7 @@ pub const Profile = struct {
 pub const InitError = Dir.CreateDirPathOpenError;
 
 items: std.ArrayListUnmanaged(Profile) = .empty,
+/// arena that is only used for the long lived allocations and easy free of items. Future changes could remove this.
 arena: std.heap.ArenaAllocator,
 root: Dir,
 
@@ -55,18 +56,60 @@ fn openProfilesRoot(io: Io, culaRoot: Dir) Dir.CreateDirPathOpenError!Dir {
 	return culaRoot.createDirPathOpen(io, "profiles", .{.open_options = .{.iterate = true}});
 }
 
-pub fn loadAll(self: *Profiles, io: Io) !void {
-	_ = self; // autofix
-	_ = io; // autofix
-	// TODO
+fn writeConfig(dir: Dir, io: Io, gpa: Allocator, config: Config) !void {
+	var writer: Io.Writer.Allocating = .init(gpa);
+	defer writer.deinit();
+
+	try writer.writer.print("{f}", .{std.zon.fmt(config, .{})});
+	try Files.writeAtomic(dir, io, "profile.zon", writer.written());
 }
 
-pub fn create(self: *Profiles, io: Io, name: []const u8, cubyzVersionId: []const u8) !Profile {
-	_ = self; // autofix
-	_ = io; // autofix
-	_ = name; // autofix
-	_ = cubyzVersionId; // autofix
-	// TODO
+pub fn loadAll(self: *Profiles, io: Io) !void {
+	self.items.clearRetainingCapacity();
+
+	var it = self.root.iterate();
+	while (try it.next(io)) |entry| {
+		if (entry.kind != .directory) continue;
+
+		var profileDir = try self.root.openDir(io, entry.name, .{});
+		defer profileDir.close(io);
+
+		const loaded = try Files.loadConfig(Config, io, profileDir, self.arena.allocator(), "profile.zon");
+		switch (loaded) {
+			.ok => |config| {
+				const id = try self.arena.allocator().dupe(u8, entry.name);
+				try self.items.append(self.arena.allocator(), .{
+					.id = id,
+					.config = config,
+				});
+			},
+			.breaking => {
+				std.log.warn("Skipping profile '{s}': incompatible profile.zon", .{entry.name});
+			},
+		}
+	}
+}
+
+pub fn create(self: *Profiles, io: Io, gpa: Allocator, name: []const u8, cubyzVersionId: []const u8) !Profile {
+	const id = name; // TODO: generate a safe/stable id
+
+	try self.root.createDirPath(io, id);
+	var profileDir = try self.root.openDir(io, id, .{});
+	defer profileDir.close(io);
+	try profileDir.createDirPath(io, "assets");
+
+	const config: Config = .{
+		.name = try self.arena.allocator().dupe(u8, name),
+		.cubyzVersionId = try self.arena.allocator().dupe(u8, cubyzVersionId),
+	};
+	try writeConfig(profileDir, io, gpa, config);
+
+	const profile: Profile = .{
+		.id = try self.arena.allocator().dupe(u8, id),
+		.config = config,
+	};
+	try self.items.append(self.arena.allocator(), profile);
+	return profile;
 }
 
 pub fn delete(self: *Profiles, io: Io, id: []const u8) !void {
@@ -93,8 +136,5 @@ pub fn setCubyzVersion(self: *Profiles, io: Io, id: []const u8, newVersionId: []
 }
 
 pub fn openProfileDir(self: *const Profiles, io: Io, id: []const u8) !Dir {
-	_ = self; // autofix
-	_ = io; // autofix
-	_ = id; // autofix
-	// TODO
+	return self.root.openDir(io, id, .{});
 }
