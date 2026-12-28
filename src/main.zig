@@ -3,6 +3,8 @@ const builtin = @import("builtin");
 const dvui = @import("dvui");
 
 pub const Files = @import("Files.zig");
+pub const Profiles = @import("Profiles.zig");
+const gui = @import("gui.zig");
 
 pub const main = dvui.App.main;
 pub const panic = dvui.App.panic;
@@ -37,9 +39,11 @@ pub const std_options: std.Options = .{
 var orig_content_scale: f32 = 1.0;
 var warn_on_quit_closing: bool = false;
 
-const AppState = struct {
+pub const AppState = struct {
 	gitInstalled: bool = false,
 	files: ?Files = null,
+	profiles: ?Profiles = null,
+	selectedProfileId: ?[]const u8 = null,
 };
 
 var appState: AppState = .{};
@@ -57,6 +61,12 @@ pub fn appInit(win: *dvui.Window) !void {
 		appState.files = try .initAt(io, gpa, culaDir);
 	} else {
 		appState.files = try .init(io, gpa, homePath);
+	}
+	if (appState.files) |*files| {
+		appState.profiles = try Profiles.init(io, gpa, files.root);
+		if (appState.profiles) |*profiles| {
+			try profiles.loadAll(io);
+		}
 	}
 	git_check: {
 		if (!std.process.can_spawn) break :git_check;
@@ -79,6 +89,10 @@ pub fn appInit(win: *dvui.Window) !void {
 pub fn appDeinit(win: *dvui.Window) void {
 	_ = win;
 	const main_init = dvui.App.main_init orelse return;
+	if (appState.profiles) |*profiles| {
+		profiles.deinit(main_init.io);
+		appState.profiles = null;
+	}
 	if (appState.files) |*files| {
 		files.deinit(main_init.io, main_init.gpa);
 		appState.files = null;
@@ -90,7 +104,7 @@ pub fn appFrame() !dvui.App.Result {
 		var scroll = dvui.scrollArea(@src(), .{}, .{.expand = .both, .style = .window});
 		defer scroll.deinit();
 
-		if (content()) |res| return res;
+		if (try content()) |res| return res;
 
 		if (warn_on_quit_closing) return .close;
 
@@ -118,44 +132,9 @@ pub fn appFrame() !dvui.App.Result {
 	return .ok;
 }
 
-var pathInputBuff: [1024]u8 = @splat(0);
-
-pub fn content() ?dvui.App.Result {
-	const gpa = (dvui.App.main_init orelse return .close).gpa;
-	const io = dvui.App.main_init.?.io;
-
-	var tl = dvui.textLayout(@src(), .{}, .{.expand = .horizontal, .font = .theme(.title)});
-	const lorem = "Cula: A Cubyz Launcher.\n";
-	tl.addText(lorem, .{});
-	tl.deinit();
-
-	var exePath = dvui.textEntry(@src(), .{.placeholder = "Path to Cubyz executable", .text = .{.buffer = &pathInputBuff}}, .{});
-	const cwd = exePath.textGet();
-	exePath.deinit();
-
-	if (dvui.button(@src(), "Play", .{}, .{})) {
-		const joining = [_][]const u8{cwd, "zig-out/bin/Cubyz"};
-		const argv = std.mem.join(gpa, "/", &joining) catch return .close;
-		defer gpa.free(argv);
-
-		var child = std.process.spawn(io, .{
-			.argv = &.{argv},
-			.cwd = .{.path = cwd},
-			.stdin = .ignore,
-			.stdout = .inherit,
-			.stderr = .inherit,
-		}) catch |err| {
-			std.log.err("Could not start Cubyz: {s}", .{@errorName(err)});
-			return .close;
-		};
-		std.log.debug("Cubyz started", .{});
-		const term = child.wait(io) catch |err| {
-			std.log.err("Could not wait on Cubyz: {s}", .{@errorName(err)});
-			return .close;
-		};
-		std.log.debug("Cubyz exit: {f}\n", .{term});
-	}
-	return null;
+pub fn content() error{OutOfMemory}!?dvui.App.Result {
+	const main_init = dvui.App.main_init orelse return .close;
+	return try gui.draw(&appState, main_init.io, main_init.gpa);
 }
 
 pub fn globalPinchZoom() void {
