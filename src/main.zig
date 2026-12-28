@@ -46,6 +46,7 @@ pub const AppState = struct {
 	profiles: ?Profiles = null,
 	cubyzVersions: ?CubyzVersions = null,
 	selectedProfileId: ?[]const u8 = null,
+	cubyzProcess: ?std.process.Child = null,
 };
 
 var appState: AppState = .{};
@@ -95,6 +96,13 @@ pub fn appInit(win: *dvui.Window) !void {
 pub fn appDeinit(win: *dvui.Window) void {
 	_ = win;
 	const main_init = dvui.App.main_init orelse return;
+	if (appState.cubyzProcess) |*child| {
+		child.kill(main_init.io);
+		if (child.id != null) {
+			_ = child.wait(main_init.io) catch {};
+		}
+		appState.cubyzProcess = null;
+	}
 	if (appState.cubyzVersions) |*cubyzVersions| {
 		cubyzVersions.deinit(main_init.io);
 		appState.cubyzVersions = null;

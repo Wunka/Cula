@@ -53,6 +53,8 @@ arena: std.heap.ArenaAllocator,
 root: Dir,
 versionBuilding: std.atomic.Value(BuildStatus) = std.atomic.Value(BuildStatus).init(.none),
 buildingFuture: ?std.Io.Future(void) = null,
+versionFetching: std.atomic.Value(BuildStatus) = std.atomic.Value(BuildStatus).init(.none),
+fetchingFuture: ?std.Io.Future(void) = null,
 
 pub fn init(io: Io, gpa: Allocator, culaRoot: Dir) InitError!CubyzVersions {
 	return .{
@@ -62,6 +64,8 @@ pub fn init(io: Io, gpa: Allocator, culaRoot: Dir) InitError!CubyzVersions {
 }
 
 pub fn deinit(self: *CubyzVersions, io: Io) void {
+	if (self.buildingFuture) |*future| future.await(io);
+	if (self.fetchingFuture) |*future| future.await(io);
 	self.root.close(io);
 	self.arena.deinit();
 }
@@ -169,14 +173,19 @@ pub fn sourcePath(self: *const CubyzVersions, gpa: Allocator, culaRootPath: []co
 	return Dir.path.join(gpa, &.{culaRootPath, "versions", id, "source"});
 }
 
-pub fn fetch(self: *CubyzVersions, io: Io, gpa: Allocator, culaRootPath: []const u8, id: []const u8) !void {
+pub fn startFetch(self: *CubyzVersions, io: Io, gpa: Allocator, culaRootPath: []const u8, id: []const u8) !void {
 	const versionEntry = self.findVersion(id) orelse return error.VersionNotFound;
+	if (self.versionFetching.load(.monotonic) == .progress) return error.FetchInProgress;
+	if (self.fetchingFuture) |*future| {
+		future.await(io);
+		self.fetchingFuture = null;
+	}
 
 	const source_path = try self.sourcePath(gpa, culaRootPath, id);
 	defer gpa.free(source_path);
 
 	const sourceRel = try std.fmt.allocPrint(gpa, "{s}/source", .{id});
-	defer gpa.free(sourceRel);
+	errdefer gpa.free(sourceRel);
 	if (self.root.access(io, sourceRel, .{})) |_| {
 		return error.SourceAlreadyExists;
 	} else |err| {
@@ -188,37 +197,34 @@ pub fn fetch(self: *CubyzVersions, io: Io, gpa: Allocator, culaRootPath: []const
 
 	switch (versionEntry.config.source) {
 		.git => |git| {
-			errdefer self.root.deleteTree(io, sourceRel) catch {};
-
-			var child = try std.process.spawn(io, .{
-				.argv = &.{"git", "clone", "--branch", git.ref, git.url, source_path},
+			const child = try gpa.create(std.process.Child);
+			errdefer gpa.destroy(child);
+			child.* = try std.process.spawn(io, .{
+				.argv = &.{"git", "clone", "--depth", "1", "--branch", git.ref, git.url, source_path},
 				.stdin = .ignore,
 				.stdout = .inherit,
 				.stderr = .inherit,
 			});
-			const term = try child.wait(io);
-			switch (term) {
-				.exited => |code| if (code != 0) return error.GitCloneFailed,
-				else => return error.GitCloneFailed,
-			}
 
-			const result = try std.process.run(gpa, io, .{
-				.argv = &.{"git", "-C", source_path, "rev-parse", "HEAD"},
-			});
-			defer gpa.free(result.stdout);
-			defer gpa.free(result.stderr);
-
-			switch (result.term) {
-				.exited => |code| if (code != 0) return error.GitRevParseFailed,
-				else => return error.GitRevParseFailed,
-			}
-
-			const commit = std.mem.trim(u8, result.stdout, " \n\r\t");
-			versionEntry.config.commit = try self.arena.allocator().dupe(u8, commit);
-
-			var versionDir = try self.root.openDir(io, id, .{});
-			defer versionDir.close(io);
-			try writeConfig(versionDir, io, gpa, versionEntry.config);
+			self.versionFetching.store(.progress, .release);
+			self.fetchingFuture = io.async(struct {
+				fn run(_io: Io, _child: *std.process.Child, _gpa: Allocator, _self: *CubyzVersions, _sourceRel: []u8) void {
+					const term: std.process.Child.Term = _child.wait(_io) catch .{.exited = 255};
+					const failed = switch (term) {
+						.exited => |code| code != 0,
+						else => true,
+					};
+					if (failed) {
+						_self.root.deleteTree(_io, _sourceRel) catch {};
+						_self.versionFetching.store(.failed, .release);
+					} else {
+						_self.versionFetching.store(.done, .release);
+						// TODO: record commit hash and persist config
+					}
+					_gpa.destroy(_child);
+					_gpa.free(_sourceRel);
+				}
+			}.run, .{io, child, gpa, self, sourceRel});
 		},
 	}
 }
@@ -226,6 +232,10 @@ pub fn fetch(self: *CubyzVersions, io: Io, gpa: Allocator, culaRootPath: []const
 pub fn startBuild(self: *CubyzVersions, io: Io, gpa: Allocator, culaRootPath: []const u8, id: []const u8) !void {
 	_ = self.findVersion(id) orelse return error.VersionNotFound;
 	if (self.versionBuilding.load(.monotonic) == .progress) return error.BuildInProgress;
+	if (self.buildingFuture) |*future| {
+		future.await(io);
+		self.buildingFuture = null;
+	}
 
 	const source_path = try self.sourcePath(gpa, culaRootPath, id);
 	defer gpa.free(source_path);
@@ -233,8 +243,8 @@ pub fn startBuild(self: *CubyzVersions, io: Io, gpa: Allocator, culaRootPath: []
 	const child = try gpa.create(std.process.Child);
 	errdefer gpa.destroy(child);
 	child.* = try std.process.spawn(io, .{
-		.argv = &.{ "zig", "build" },
-		.cwd = .{ .path = source_path },
+		.argv = &.{"zig", "build"},
+		.cwd = .{.path = source_path},
 		.stdin = .ignore,
 		.stdout = .inherit,
 		.stderr = .inherit,
@@ -243,7 +253,7 @@ pub fn startBuild(self: *CubyzVersions, io: Io, gpa: Allocator, culaRootPath: []
 	self.versionBuilding.store(.progress, .release);
 	self.buildingFuture = io.async(struct {
 		fn run(_io: Io, _child: *std.process.Child, _gpa: Allocator, _self: *CubyzVersions) void {
-			const term = _child.wait(_io) catch .{ .exited = 255 };
+			const term: std.process.Child.Term = _child.wait(_io) catch .{.exited = 255};
 			const failed = switch (term) {
 				.exited => |code| code != 0,
 				else => true,
@@ -251,7 +261,7 @@ pub fn startBuild(self: *CubyzVersions, io: Io, gpa: Allocator, culaRootPath: []
 			_self.versionBuilding.store(if (failed) .failed else .done, .release);
 			_gpa.destroy(_child);
 		}
-	}.run, .{ io, child, gpa, self });
+	}.run, .{io, child, gpa, self});
 }
 
 pub fn executablePath(self: *const CubyzVersions, gpa: Allocator, culaRootPath: []const u8, id: []const u8) ![]u8 {
