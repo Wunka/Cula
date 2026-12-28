@@ -4,6 +4,7 @@ const dvui = @import("dvui");
 
 pub const Files = @import("Files.zig");
 pub const Profiles = @import("Profiles.zig");
+pub const CubyzVersions = @import("CubyzVersions.zig");
 const gui = @import("gui.zig");
 
 pub const main = dvui.App.main;
@@ -43,6 +44,7 @@ pub const AppState = struct {
 	gitInstalled: bool = false,
 	files: ?Files = null,
 	profiles: ?Profiles = null,
+	cubyzVersions: ?CubyzVersions = null,
 	selectedProfileId: ?[]const u8 = null,
 };
 
@@ -63,6 +65,10 @@ pub fn appInit(win: *dvui.Window) !void {
 		appState.files = try .init(io, gpa, homePath);
 	}
 	if (appState.files) |*files| {
+		appState.cubyzVersions = try CubyzVersions.init(io, gpa, files.root);
+		if (appState.cubyzVersions) |*cubyzVersions| {
+			try cubyzVersions.loadAll(io);
+		}
 		appState.profiles = try Profiles.init(io, gpa, files.root);
 		if (appState.profiles) |*profiles| {
 			try profiles.loadAll(io);
@@ -89,6 +95,10 @@ pub fn appInit(win: *dvui.Window) !void {
 pub fn appDeinit(win: *dvui.Window) void {
 	_ = win;
 	const main_init = dvui.App.main_init orelse return;
+	if (appState.cubyzVersions) |*cubyzVersions| {
+		cubyzVersions.deinit(main_init.io);
+		appState.cubyzVersions = null;
+	}
 	if (appState.profiles) |*profiles| {
 		profiles.deinit(main_init.io);
 		appState.profiles = null;
