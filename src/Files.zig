@@ -8,15 +8,31 @@ const File = Io.File;
 
 const Files = @This();
 
+pub fn LoadResult(comptime ConfigType: type) type {
+	return union(enum) {
+		ok: ConfigType,
+		breaking: void,
+	};
+}
+
 /// This is the config which is also written as a config.zon file on the system
 pub const Config = struct {
 	version: []const u8 = build_zon.version,
+
+	pub fn migrate(arena: Allocator, oldZon: [:0]const u8, oldVersion: std.SemanticVersion, newVersion: std.SemanticVersion) LoadConfigError!LoadResult(@This()) {
+		_ = arena; // autofix
+		_ = oldZon; // autofix
+		_ = oldVersion; // autofix
+		_ = newVersion; // autofix
+		return .breaking;
+	}
 };
 
 pub const ReadConfigError = Dir.ReadFileAllocError || error{ParseZon};
 pub const WriteAtomicError = Dir.CreateFileAtomicError || File.Writer.Error || File.Atomic.ReplaceError;
 pub const WriteConfigError = WriteAtomicError || Io.Writer.Error;
-pub const InitError = Allocator.Error || Dir.CreateDirPathOpenError || ReadConfigError || WriteConfigError;
+pub const LoadConfigError = ReadConfigError || error{ InvalidVersion, Overflow };
+pub const InitError = Allocator.Error || Dir.CreateDirPathOpenError || LoadConfigError || WriteConfigError;
 
 arena: std.heap.ArenaAllocator,
 config: Config = .{},
@@ -48,13 +64,23 @@ fn initOwned(io: Io, gpa: Allocator, root_path: []u8) InitError!Files {
 	var arena: std.heap.ArenaAllocator = .init(gpa);
 	errdefer arena.deinit();
 
-	const config = readConfig(root, io, arena.allocator()) catch |err| switch (err) {
-		error.FileNotFound => blk: {
-			const default: Config = .{};
-			try writeConfig(root, io, gpa, default);
-			break :blk default;
-		},
-		else => return err,
+	const config: Config = blk: {
+		const loaded = loadConfig(Config, io, root, arena.allocator(), "config.zon") catch |err| switch (err) {
+			error.FileNotFound => {
+				const default: Config = .{};
+				try writeConfig(root, io, gpa, default);
+				break :blk default;
+			},
+			else => return err,
+		};
+		switch (loaded) {
+			.ok => |cfg| break :blk cfg,
+			.breaking => {
+				const default: Config = .{};
+				try writeConfig(root, io, gpa, default);
+				break :blk default;
+			},
+		}
 	};
 
 	return .{
@@ -94,6 +120,48 @@ pub fn writeConfig(root: Dir, io: Io, gpa: Allocator, config: Config) WriteConfi
 
 	try writer.writer.print("{f}", .{std.zon.fmt(config, .{})});
 	try writeAtomic(root, io, "config.zon", writer.written());
+}
+
+pub fn loadConfig(comptime ConfigType: type, io: Io, dir: Dir, arena: Allocator, sub_path: []const u8) LoadConfigError!LoadResult(ConfigType) {
+	const source = try dir.readFileAllocOptions(io, sub_path, arena, .unlimited, .of(u8), 0);
+
+	const Probe = struct {
+		version: []const u8,
+	};
+	var diagnostics: std.zon.parse.Diagnostics = undefined;
+	const probe = std.zon.parse.fromSlice(Probe, .{
+		.gpa = arena,
+		.arena = arena,
+		.source = source,
+		.diagnostics = &diagnostics,
+		.ignore_unknown_fields = true,
+	}) catch |err| switch (err) {
+		error.OutOfMemory => return err,
+		error.ParseZon => {
+			diagnostics.log(sub_path);
+			return err;
+		},
+	};
+
+	const fileVersion = try std.SemanticVersion.parse(probe.version);
+	const currentVersion = try std.SemanticVersion.parse(build_zon.version);
+	if (fileVersion.order(currentVersion) == .eq) {
+		diagnostics = undefined;
+		return .{.ok = std.zon.parse.fromSlice(ConfigType, .{
+			.gpa = arena,
+			.arena = arena,
+			.source = source,
+			.diagnostics = &diagnostics,
+		}) catch |err| switch (err) {
+			error.OutOfMemory => return err,
+			error.ParseZon => {
+				diagnostics.log(sub_path);
+				return err;
+			},
+		}};
+	}
+
+	return try ConfigType.migrate(arena, source, fileVersion, currentVersion);
 }
 
 pub fn writeAtomic(dir: Dir, io: Io, sub_path: []const u8, data: []const u8) WriteAtomicError!void {
