@@ -46,9 +46,13 @@ pub const Version = struct {
 
 pub const InitError = Dir.CreateDirPathOpenError;
 
+pub const BuildStatus = enum(u8) { none, progress, done, failed };
+
 items: std.ArrayListUnmanaged(Version) = .empty,
 arena: std.heap.ArenaAllocator,
 root: Dir,
+versionBuilding: std.atomic.Value(BuildStatus) = std.atomic.Value(BuildStatus).init(.none),
+buildingFuture: ?std.Io.Future(void) = null,
 
 pub fn init(io: Io, gpa: Allocator, culaRoot: Dir) InitError!CubyzVersions {
 	return .{
@@ -219,12 +223,35 @@ pub fn fetch(self: *CubyzVersions, io: Io, gpa: Allocator, culaRootPath: []const
 	}
 }
 
-pub fn build(self: *CubyzVersions, io: Io, gpa: Allocator, id: []const u8) !void {
-	_ = self; // autofix
-	_ = io; // autofix
-	_ = gpa; // autofix
-	_ = id; // autofix
-	// TODO: run `zig build` in version source dir
+pub fn startBuild(self: *CubyzVersions, io: Io, gpa: Allocator, culaRootPath: []const u8, id: []const u8) !void {
+	_ = self.findVersion(id) orelse return error.VersionNotFound;
+	if (self.versionBuilding.load(.monotonic) == .progress) return error.BuildInProgress;
+
+	const source_path = try self.sourcePath(gpa, culaRootPath, id);
+	defer gpa.free(source_path);
+
+	const child = try gpa.create(std.process.Child);
+	errdefer gpa.destroy(child);
+	child.* = try std.process.spawn(io, .{
+		.argv = &.{ "zig", "build" },
+		.cwd = .{ .path = source_path },
+		.stdin = .ignore,
+		.stdout = .inherit,
+		.stderr = .inherit,
+	});
+
+	self.versionBuilding.store(.progress, .release);
+	self.buildingFuture = io.async(struct {
+		fn run(_io: Io, _child: *std.process.Child, _gpa: Allocator, _self: *CubyzVersions) void {
+			const term = _child.wait(_io) catch .{ .exited = 255 };
+			const failed = switch (term) {
+				.exited => |code| code != 0,
+				else => true,
+			};
+			_self.versionBuilding.store(if (failed) .failed else .done, .release);
+			_gpa.destroy(_child);
+		}
+	}.run, .{ io, child, gpa, self });
 }
 
 pub fn executablePath(self: *const CubyzVersions, gpa: Allocator, culaRootPath: []const u8, id: []const u8) ![]u8 {
