@@ -7,9 +7,18 @@ const File = Io.File;
 
 const Files = @This();
 
-pub const InitError = Allocator.Error || Dir.CreateDirPathOpenError;
-pub const WriteAtomicError = Dir.CreateFileAtomicError || File.Writer.Error || File.Atomic.ReplaceError;
+/// This is the config which is also written as a config.zon file on the system
+pub const Config = struct {
+	version: []const u8 = "0.0.0",
+};
 
+pub const ReadConfigError = Dir.ReadFileAllocError || error{ParseZon};
+pub const WriteAtomicError = Dir.CreateFileAtomicError || File.Writer.Error || File.Atomic.ReplaceError;
+pub const WriteConfigError = WriteAtomicError || Io.Writer.Error;
+pub const InitError = Allocator.Error || Dir.CreateDirPathOpenError || ReadConfigError || WriteConfigError;
+
+arena: std.heap.ArenaAllocator,
+config: Config = .{},
 root: Dir,
 root_path: []u8,
 
@@ -22,18 +31,34 @@ pub fn init(io: Io, gpa: Allocator, home_path: []const u8) InitError!Files {
 		}
 	};
 	errdefer gpa.free(root_path);
-	return initOwned(io, root_path);
+	return initOwned(io, gpa, root_path);
 }
 
 pub fn initAt(io: Io, gpa: Allocator, path: []const u8) InitError!Files {
 	const root_path = try gpa.dupe(u8, path);
 	errdefer gpa.free(root_path);
-	return initOwned(io, root_path);
+	return initOwned(io, gpa, root_path);
 }
 
-fn initOwned(io: Io, root_path: []u8) Dir.CreateDirPathOpenError!Files {
+fn initOwned(io: Io, gpa: Allocator, root_path: []u8) InitError!Files {
 	const root = try Dir.cwd().createDirPathOpen(io, root_path, .{});
+	errdefer root.close(io);
+
+	var arena: std.heap.ArenaAllocator = .init(gpa);
+	errdefer arena.deinit();
+
+	const config = readConfig(root, io, arena.allocator()) catch |err| switch (err) {
+		error.FileNotFound => blk: {
+			const default: Config = .{};
+			try writeConfig(root, io, gpa, default);
+			break :blk default;
+		},
+		else => return err,
+	};
+
 	return .{
+		.arena = arena,
+		.config = config,
 		.root = root,
 		.root_path = root_path,
 	};
@@ -41,7 +66,33 @@ fn initOwned(io: Io, root_path: []u8) Dir.CreateDirPathOpenError!Files {
 
 pub fn deinit(self: *Files, io: Io, gpa: Allocator) void {
 	self.root.close(io);
+	self.arena.deinit();
 	gpa.free(self.root_path);
+}
+
+pub fn readConfig(root: Dir, io: Io, arena: Allocator) ReadConfigError!Config {
+	const content = try root.readFileAllocOptions(io, "config.zon", arena, .unlimited, .of(u8), 0);
+	var diagnostics: std.zon.parse.Diagnostics = undefined;
+	return std.zon.parse.fromSlice(Config, .{
+		.arena = arena,
+		.gpa = arena,
+		.diagnostics = &diagnostics,
+		.source = content,
+	}) catch |err| switch (err) {
+		error.OutOfMemory => return err,
+		error.ParseZon => {
+			diagnostics.log("config.zon");
+			return err;
+		},
+	};
+}
+
+pub fn writeConfig(root: Dir, io: Io, gpa: Allocator, config: Config) WriteConfigError!void {
+	var writer: Io.Writer.Allocating = .init(gpa);
+	defer writer.deinit();
+
+	try writer.writer.print("{f}", .{std.zon.fmt(config, .{})});
+	try writeAtomic(root, io, "config.zon", writer.written());
 }
 
 pub fn writeAtomic(dir: Dir, io: Io, sub_path: []const u8, data: []const u8) WriteAtomicError!void {

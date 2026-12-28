@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const dvui = @import("dvui");
 
 pub const Files = @import("Files.zig");
@@ -38,6 +39,7 @@ var warn_on_quit_closing: bool = false;
 
 const AppState = struct {
 	gitInstalled: bool = false,
+	files: ?Files = null,
 };
 
 var appState: AppState = .{};
@@ -45,8 +47,14 @@ var appState: AppState = .{};
 pub fn appInit(win: *dvui.Window) !void {
 	orig_content_scale = win.content_scale;
 
+	const main_init = dvui.App.main_init orelse return;
+	const io = main_init.io;
+	const gpa = main_init.gpa;
+
+	const homePath = main_init.environ_map.get(if (builtin.target.os.tag == .windows) "USERPROFILE" else "HOME") orelse ".";
+	appState.files = try .init(io, gpa, homePath);
 	git_check: {
-		const io = (dvui.App.main_init orelse break :git_check).io;
+		if (!std.process.can_spawn) break :git_check;
 		var child = std.process.spawn(io, .{
 			.argv = &.{"git", "--version"},
 			.cwd = .inherit,
@@ -65,6 +73,11 @@ pub fn appInit(win: *dvui.Window) !void {
 
 pub fn appDeinit(win: *dvui.Window) void {
 	_ = win;
+	const main_init = dvui.App.main_init orelse return;
+	if (appState.files) |*files| {
+		files.deinit(main_init.io, main_init.gpa);
+		appState.files = null;
+	}
 }
 
 pub fn appFrame() !dvui.App.Result {
