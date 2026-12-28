@@ -51,8 +51,13 @@ pub fn appInit(win: *dvui.Window) !void {
 	const io = main_init.io;
 	const gpa = main_init.gpa;
 
+	const culaDir = main_init.environ_map.get("CULA_DIR") orelse "";
 	const homePath = main_init.environ_map.get(if (builtin.target.os.tag == .windows) "USERPROFILE" else "HOME") orelse ".";
-	appState.files = try .init(io, gpa, homePath);
+	if (culaDir.len > 0) {
+		appState.files = try .initAt(io, gpa, culaDir);
+	} else {
+		appState.files = try .init(io, gpa, homePath);
+	}
 	git_check: {
 		if (!std.process.can_spawn) break :git_check;
 		var child = std.process.spawn(io, .{

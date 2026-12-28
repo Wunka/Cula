@@ -37,6 +37,12 @@ There’s no release yet, so build from source. For that `zig 0.17.x` is needed.
 zig build run
 ```
 
+To use a separate Cula directory (e.g. during development, to avoid touching your normal `.cula` directory), set `CULA_DIR`:
+
+```sh
+CULA_DIR="$HOME/.cula-dev" zig build run
+```
+
 ## Contributing
 
 Check out the [Contributing Guidelines](docs/CONTRIBUTING.md)
