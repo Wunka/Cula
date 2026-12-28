@@ -1,6 +1,8 @@
 const std = @import("std");
 const dvui = @import("dvui");
 
+pub const Files = @import("Files.zig");
+
 pub const main = dvui.App.main;
 pub const panic = dvui.App.panic;
 
