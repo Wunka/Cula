@@ -14,6 +14,10 @@ pub fn build(b: *std.Build) void {
 		}),
 	});
 
+	exe.root_module.addAnonymousImport("build_zon", .{
+		.root_source_file = b.path("build.zig.zon"),
+	});
+
 	const dvui_dep = b.dependency("dvui", .{.target = target, .optimize = optimize, .backend = .sdl3});
 	exe.root_module.addImport("dvui", dvui_dep.module("dvui_sdl3"));
 

@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const build_zon = @import("build_zon");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Dir = Io.Dir;
@@ -9,7 +10,7 @@ const Files = @This();
 
 /// This is the config which is also written as a config.zon file on the system
 pub const Config = struct {
-	version: []const u8 = "0.0.0",
+	version: []const u8 = build_zon.version,
 };
 
 pub const ReadConfigError = Dir.ReadFileAllocError || error{ParseZon};
